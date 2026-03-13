@@ -15,13 +15,6 @@ sys.path.append(windIO.__path__[0])
 
 
 def run_api(yaml_input):
-<<<<<<< HEAD
-=======
-    # validate input
-    validate_yaml(yaml_input, "plant/wind_energy_system")
-
-    # get number of turbines
->>>>>>> f053e52 (WIP)
     if isinstance(yaml_input, dict):
         yaml_dat = yaml_input
     else:
