@@ -415,31 +415,56 @@ def _construct_timeseries_site(system_dat, resource_dat, hub_heights, x_position
         ):
             additional_heights = flow_field_spec.get("z_planes", {}).get("z_list", [])
 
-        speeds, dirs, TIs, seen = [], [], [], []
-        for hh in sorted(np.append(list(hub_heights.values()), additional_heights)):
-            if hh in seen:
-                continue
-            seen.append(hh)
-            ws_int, wd_int = _interpolate_wind_data(heights, ws, wd, hh)
-            speeds.append(ws_int)
-            dirs.append(wd_int)
-
-        ws, wd = ws_int, wd_int
-
-        # Handle TI interpolation
-        if "turbulence_intensity" not in wind_resource:
-            TI = 0.02
+        # If per-turbine ws/wd are given without a vertical profile (e.g. terrain
+        # speedups produced by a microscale model), preserve the per-turbine
+        # values via dict_to_site rather than averaging across turbines.
+        if ("wind_turbine" in ws_dims or "wind_turbine" in wd_dims) and not heights:
+            site = dict_to_site(wind_resource)
+            if "turbulence_intensity" not in wind_resource:
+                TI = 0.02
+            else:
+                TI = np.array(wind_resource["turbulence_intensity"]["data"])[cases_idx]
         else:
-            TI_data = np.array(wind_resource["turbulence_intensity"]["data"])[cases_idx]
-            for hh in sorted(np.append(list(hub_heights.values()), additional_heights)):
-                if hh in seen[len(speeds) :]:
-                    continue
+            # Build a height-stratified XRSite by interpolating each unique
+            # hub height (plus any extra flow-field z planes).
+            unique_heights = sorted(
+                set(
+                    np.append(list(hub_heights.values()), additional_heights).tolist()
+                )
+            )
+            speeds, dirs = [], []
+            for h in unique_heights:
+                ws_int, wd_int = _interpolate_wind_data(heights, ws, wd, h)
+                speeds.append(ws_int)
+                dirs.append(wd_int)
+
+            if "turbulence_intensity" not in wind_resource:
+                ti_const = 0.02
+                TIs = [np.full_like(speeds[0], ti_const) for _ in unique_heights]
+                TI = ti_const
+            else:
+                TI_data = np.array(wind_resource["turbulence_intensity"]["data"])[
+                    cases_idx
+                ]
+                TIs = []
+                for h in unique_heights:
+                    if heights:
+                        ti_int = _interpolate_with_min(
+                            heights, TI_data, h, min_val=0.02
+                        )
+                    else:
+                        ti_int = TI_data
+                    TIs.append(ti_int)
+                # Scalar return: TI at the reference (first turbine) hub height
                 if heights:
-                    ti_int = _interpolate_with_min(heights, TI_data, hh, min_val=0.02)
+                    TI = _interpolate_with_min(heights, TI_data, hh, min_val=0.02)
                 else:
-                    ti_int = TI_data
-                TIs.append(ti_int)
-            TI = ti_int
+                    TI = TI_data
+
+            # Scalar return ws/wd: interpolated at the reference (first turbine)
+            # hub height -- consistent with the single-turbine-type branch.
+            if heights:
+                ws, wd = _interpolate_wind_data(heights, ws, wd, hh)
 
             data_vars = {
                 "WS": (["h", "time"], np.array(speeds)),
@@ -456,7 +481,7 @@ def _construct_timeseries_site(system_dat, resource_dat, hub_heights, x_position
             site = XRSite(
                 xr.Dataset(
                     data_vars=data_vars,
-                    coords={"h": seen, "time": np.arange(len(times))},
+                    coords={"h": unique_heights, "time": np.arange(len(times))},
                 )
             )
     else:
